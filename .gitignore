@@ -10,3 +10,6 @@
 
 # claude-mem / session-scoped agent context
 AGENTS.md
+
+# Local Python test artifacts
+__pycache__/

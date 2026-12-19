@@ -8,7 +8,7 @@ ConditionPathExists=/opt/bt2iap/bluetooth/pair-agent.sh
 [Service]
 Type=simple
 ExecStart=/opt/bt2iap/bluetooth/pair-agent.sh
-Restart=on-failure
+Restart=always
 RestartSec=5
 StandardOutput=journal
 StandardError=journal

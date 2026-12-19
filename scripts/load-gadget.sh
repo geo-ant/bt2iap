@@ -48,7 +48,7 @@ KO_GADGET="${GADGET_DIR}/g_ipod_gadget.ko"
 
 ## === Argument parsing ===
 
-PRODUCT_ID=""
+PRODUCT_ID="${PRODUCT_ID:-}"
 
 for arg in "$@"; do
   case "${arg}" in

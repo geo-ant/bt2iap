@@ -1,7 +1,7 @@
 [Unit]
 Description=bt2iap — Bluetooth A2DP to ALSA loopback bridge
 Documentation=https://github.com/twinn1013/bt2iap
-After=bluetooth.service ipod-gadget.service sound.target
+After=bluetooth.service bluealsa.service ipod-gadget.service sound.target
 Requires=bluetooth.service
 Wants=bluealsa.service ipod-gadget.service
 ConditionPathExists=/opt/bt2iap/scripts/audio-bridge.sh

@@ -128,7 +128,7 @@ fi
 ## === Sanity: bluealsa-aplay must exist ===
 
 if [[ ! -x "${BLUEALSA_APLAY_BIN}" ]]; then
-  log "ERROR: ${BLUEALSA_APLAY_BIN} missing — install 'bluealsa' package"
+  log "ERROR: ${BLUEALSA_APLAY_BIN} missing — install 'bluez-alsa-utils' package"
   exit 1
 fi
 

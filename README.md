@@ -10,26 +10,36 @@
 
 ## 호환
 
-- **Pi:** Raspberry Pi Zero 2 W (권장). Zero W 1세대도 가능하지만 A2DP 디코드 여유는 Zero 2 W가 낫다. Pi 4/5는 오버스펙.
-- **OS:** Raspberry Pi OS Lite 64-bit (Bookworm 기준, 구버전도 스크립트가 자동 감지).
+- **Pi:** Raspberry Pi Zero 2 W (권장). Zero W/WH 1세대는 ARMv6, 512 MB이며 Bookworm 32-bit Lite를 사용한다. 실제 하드웨어 검증은 아직 필요하다. Pi 4/5는 오버스펙.
+- **OS:** Raspberry Pi OS Lite Bookworm: Zero W/WH는 32-bit, Zero 2 W는 기존 64-bit 지원.
 - **카오디오:** iPod 를 USB 로 받는(`iAP1` 기반) 순정/애프터 헤드유닛이면 대상. 실제 페어 동작은 헤드유닛마다 `product_id` 수용이 다르므로 `scripts/product-id-loop.sh`로 탐색하는 것이 전제.
 
 ## 설치 (Pi에서)
 
 ```bash
-sudo git clone https://github.com/twinn1013/bt2iap /opt/bt2iap
+sudo apt update
+sudo apt full-upgrade -y
+sudo apt install -y git ca-certificates
+sudo reboot
+# 재접속 후 (이 변경사항을 fork에 push한 뒤 설치):
+sudo git clone https://github.com/geo-ant/bt2iap.git /opt/bt2iap
 cd /opt/bt2iap
 sudo ./scripts/bootstrap.sh
 sudo reboot
 ```
 
-`bootstrap.sh`가 하는 일: apt 의존성 설치, `oandrew/ipod-gadget` + `oandrew/ipod` 클론/빌드, `/boot/firmware/config.txt` 또는 `/boot/config.txt` 에 `dtoverlay=dwc2` 적용, `/boot/*/cmdline.txt` 에 `modules-load=dwc2` 삽입, T1/T2 systemd 유닛 전부 설치 및 `enable --now`.
+`bootstrap.sh`가 하는 일: apt 의존성 설치, `oandrew/ipod-gadget` + `oandrew/ipod` 클론/빌드, `/boot/firmware/config.txt` 또는 `/boot/config.txt` 에 `dtoverlay=dwc2` 적용, `/boot/*/cmdline.txt` 에 `modules-load=dwc2` 삽입, T1/T2 systemd 유닛 전부 설치 및 다음 부팅을 위한 `enable`. 매 실행 시 실행 중인 커널용 모듈과 Go 클라이언트를 다시 빌드한다.
 
 재부팅 후 검증:
 
 ```bash
 sudo /opt/bt2iap/scripts/verify-audio.sh
 ```
+
+자세한 ARMv6 설치/커널 헤더 설명은 [English 설치 가이드](README.en.md),
+페어링·샘플 캡처·Ubuntu USB·Ford 테스트는 [첫 테스트](docs/first-test.md)를 따른다.
+헤더가 현재 커널과 맞지 않으면 스크립트가 중단된다. 재부팅 후 bootstrap을 다시 실행한다.
+Ford Focus 호환성은 아직 검증되지 않았다.
 
 ## product_id 탐색
 

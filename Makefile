@@ -339,3 +339,7 @@ check-t4: ## T4 quality gates: shellcheck (scripts/), T4 docs presence, content 
 
 clean: ## No-op at T1
 	@echo "Nothing to clean at T1."
+
+.PHONY: check-bootstrap
+check-bootstrap: ## Host-only bootstrap build regression tests (Python 3, mocked Pi commands)
+	python3 -m unittest discover -s tests -v

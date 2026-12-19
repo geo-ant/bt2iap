@@ -183,18 +183,25 @@ else
 fi
 
 ## =============================================================================
-## Check 10: Optional probe — silence through ALSA default device
+## Check 10+: remaining boot services and iAP device
 ## =============================================================================
 
-silence_result="$(timeout 3 bash -c \
-  'dd if=/dev/zero bs=1024 count=16 2>/dev/null | aplay -D default -f S16_LE -r 48000 -c 2 - 2>&1' \
-  | head -5 || true)"
-
-if printf '%s\n' "${silence_result}" | grep -qiE 'ALSA.*error|cannot open|error opening|No such file'; then
-  fail "silence-probe" "ALSA error during silence probe — chain not plumbed: ${silence_result}"
+for unit in pair-agent ipod-gadget ipod-session audio-loopback; do
+  if systemctl is-active --quiet "${unit}.service"; then
+    pass "${unit}-service-active" "${unit}.service is active"
+  else
+    fail "${unit}-service-active" "check: journalctl -b -u ${unit}.service"
+  fi
+done
+if [[ -c /dev/iap0 ]]; then
+  pass "iap-device" "/dev/iap0 character device exists"
 else
-  pass "silence-probe" "silence routed through default ALSA device without ALSA errors"
+  fail "iap-device" "/dev/iap0 missing; check ipod-gadget.service"
 fi
+
+# Do not open the default PCM here: bluealsa-aplay may already own it.
+# Service/card presence is not proof of samples or successful USB playback.
+printf '\nStatus checks only; see docs/first-test.md for an audio sample test.\n'
 
 ## =============================================================================
 ## Verbose dumps

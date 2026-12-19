@@ -3,7 +3,7 @@
 # bt2iap bootstrap.sh
 # -----------------------------------------------------------------------------
 # Purpose:
-#   One-time setup on a Raspberry Pi Zero 2 W for the bt2iap project.
+#   Setup on a Raspberry Pi Zero W/WH or Zero 2 W for the bt2iap project.
 #   Installs apt dependencies, fetches and builds oandrew/ipod-gadget
 #   (kernel modules) plus oandrew/ipod (Go client), applies /boot patches,
 #   and installs the ipod-gadget systemd unit.
@@ -11,9 +11,8 @@
 # Usage:
 #   sudo /opt/bt2iap/scripts/bootstrap.sh
 #
-# Idempotent: safe to re-run. Existing checkouts are git-pulled; the .ko
-# modules and Go binary are rebuilt only if missing; /boot patches and
-# systemd units are sentinel-guarded.
+# Safe to re-run: vendor checkouts are updated and modules/client rebuilt.
+# Services are enabled for the next boot; boot/config changes need a reboot.
 # =============================================================================
 
 set -euo pipefail
@@ -85,12 +84,61 @@ apt update
 log "apt install build deps"
 apt install -y \
   build-essential \
-  raspberrypi-kernel-headers \
   golang \
   bluez \
   bluez-tools \
-  bluealsa \
+  bluez-alsa-utils \
+  alsa-utils \
+  kmod \
+  ca-certificates \
   git
+
+## === Headers for the running kernel ===
+# Bookworm uses versioned linux-headers packages, not the old
+# raspberrypi-kernel-headers bundle. Never redirect build to another kernel.
+KERNEL_RELEASE="$(uname -r)"
+KERNEL_BUILD="/lib/modules/${KERNEL_RELEASE}/build"
+HEADERS_PACKAGE="linux-headers-${KERNEL_RELEASE}"
+
+if apt-cache show "${HEADERS_PACKAGE}" >/dev/null 2>&1; then
+  apt install -y "${HEADERS_PACKAGE}"
+else
+  case "${KERNEL_RELEASE}" in
+    *-rpi-v6) KERNEL_FLAVOUR=rpi-v6 ;;
+    *-rpi-v7) KERNEL_FLAVOUR=rpi-v7 ;;
+    *-rpi-v7l) KERNEL_FLAVOUR=rpi-v7l ;;
+    *-rpi-v8) KERNEL_FLAVOUR=rpi-v8 ;;
+    *-rpi-2712) KERNEL_FLAVOUR=rpi-2712 ;;
+    *) KERNEL_FLAVOUR="" ;;
+  esac
+  if [[ -n "${KERNEL_FLAVOUR}" ]]; then
+    log "Exact headers unavailable; installing the current ${KERNEL_FLAVOUR} image and headers"
+    apt install -y "linux-image-${KERNEL_FLAVOUR}" "linux-headers-${KERNEL_FLAVOUR}"
+  elif [[ "${KERNEL_RELEASE}" == *+ ]]; then
+    # Legacy Raspberry Pi OS (pre-Bookworm).
+    apt install -y raspberrypi-kernel-headers
+  else
+    log "ERROR: no headers package for ${KERNEL_RELEASE}; install matching headers before retrying."
+    exit 1
+  fi
+fi
+
+headers_error() {
+  log "ERROR: ${KERNEL_BUILD} is not usable for running kernel ${KERNEL_RELEASE}."
+  log "If apt installed a newer kernel and headers, run: sudo reboot"
+  log "After reconnecting, run: sudo /opt/bt2iap/scripts/bootstrap.sh"
+  log "If this persists, install headers for uname -r; do not symlink another kernel's headers."
+  exit 1
+}
+
+[[ -d "${KERNEL_BUILD}" && -r "${KERNEL_BUILD}/Makefile" &&
+   -r "${KERNEL_BUILD}/include/generated/autoconf.h" &&
+   -s "${KERNEL_BUILD}/Module.symvers" ]] || headers_error
+# Distro headers may omit the packaging variables used by "make kernelrelease".
+# UTS_RELEASE is the compiled release that kbuild embeds in module vermagic.
+grep -Fxq "#define UTS_RELEASE \"${KERNEL_RELEASE}\"" \
+  "${KERNEL_BUILD}/include/generated/utsrelease.h" || headers_error
+log "Headers verified for ${KERNEL_RELEASE}"
 
 ## === vendor directory ===
 
@@ -107,22 +155,23 @@ else
   git clone "${IPOD_GADGET_REPO}" "${IPOD_GADGET_DIR}"
 fi
 
-## === ipod-gadget: build kernel modules if any .ko missing ===
-
-need_build=0
+## === ipod-gadget: rebuild for the running kernel, even when .ko files exist ===
+# Upstream uses M=$(PWD). A subshell cd (not just make -C) sets PWD for
+# both clean and build. Clean prevents stale objects surviving a kernel update.
+log "ipod-gadget: building for ${KERNEL_RELEASE}"
+(
+  cd "${IPOD_GADGET_DIR}/gadget"
+  make -j1 KERNEL_PATH="${KERNEL_BUILD}" clean
+  make -j1 KERNEL_PATH="${KERNEL_BUILD}"
+)
 for ko in "${REQUIRED_KOS[@]}"; do
-  if [[ ! -f "${ko}" ]]; then
-    need_build=1
-    break
-  fi
+  [[ -s "${ko}" ]] || { log "ERROR: build did not produce ${ko}"; exit 1; }
+  vermagic=$(modinfo -F vermagic "${ko}")
+  [[ "${vermagic%% *}" == "${KERNEL_RELEASE}" ]] || {
+    log "ERROR: ${ko} has wrong kernel vermagic: ${vermagic}"
+    exit 1
+  }
 done
-
-if [[ ${need_build} -eq 1 ]]; then
-  log "ipod-gadget: building kernel modules"
-  make -C "${IPOD_GADGET_DIR}/gadget"
-else
-  log "ipod-gadget: all .ko present, skip make"
-fi
 
 ## === ipod (Go client): clone or pull ===
 
@@ -134,29 +183,19 @@ else
   git clone "${IPOD_CLIENT_REPO}" "${IPOD_CLIENT_DIR}"
 fi
 
-## === ipod (Go client): build binary if missing or stale ===
-# "stale" = older than any .go source under the repo.
-
-build_ipod=0
-if [[ ! -x "${IPOD_CLIENT_BIN}" ]]; then
-  build_ipod=1
-else
-  # shellcheck disable=SC2012
-  newest_src=$(find "${IPOD_CLIENT_DIR}" -type f -name '*.go' -newer "${IPOD_CLIENT_BIN}" -print -quit)
-  if [[ -n "${newest_src}" ]]; then
-    build_ipod=1
-  fi
-fi
-
-if [[ ${build_ipod} -eq 1 ]]; then
-  log "ipod client: go build"
-  (
-    cd "${IPOD_CLIENT_DIR}"
-    go build -o ./ipod ./cmd/ipod
-  )
-else
-  log "ipod client: binary up-to-date, skip build"
-fi
+## === ipod (Go client): build for this Pi ===
+# Raspbian armhf supports ARMv6; Go otherwise defaults to ARMv7. A static
+# pure-Go build avoids a foreign libc and -p 1 bounds memory on the 512 MB Pi.
+log "ipod client: go build"
+(
+  cd "${IPOD_CLIENT_DIR}"
+  case "$(dpkg --print-architecture)" in
+    armhf|armel) export GOOS=linux GOARCH=arm GOARM=6 ;;
+    arm64) export GOOS=linux GOARCH=arm64 ;;
+    *) log "ERROR: expected Raspberry Pi OS armhf or arm64"; exit 1 ;;
+  esac
+  CGO_ENABLED=0 GOMAXPROCS=1 go build -p 1 -o ./ipod ./cmd/ipod
+)
 
 ## === /boot/config.txt patch ===
 
@@ -319,27 +358,15 @@ done
 log "systemctl daemon-reload"
 systemctl daemon-reload
 
-# Enable services idempotently. Services not installed above are skipped
-# gracefully by listing them conditionally.
-ENABLE_UNITS=()
-ENABLE_UNITS+=("ipod-gadget.service")
-if [[ -f "/etc/systemd/system/ipod-session.service" ]]; then
-  ENABLE_UNITS+=("ipod-session.service")
-fi
-if [[ -f "${BLUEALSA_OVERRIDE_DST}" ]]; then
-  ENABLE_UNITS+=("bluealsa.service")
-fi
-for unit_name in audio-bridge.service audio-loopback.service pair-agent.service; do
-  if [[ -f "/etc/systemd/system/${unit_name}" ]]; then
-    ENABLE_UNITS+=("${unit_name}")
-  fi
-done
+# The distro also ships an audio player. Our audio-bridge owns playback.
+systemctl disable --now bluealsa-aplay.service
 
-if [[ ${#ENABLE_UNITS[@]} -gt 0 ]]; then
-  log "systemctl enable --now ${ENABLE_UNITS[*]}"
-  systemctl enable --now "${ENABLE_UNITS[@]}" || \
-    log "WARN: one or more services failed to start (check: systemctl --failed)"
-fi
+# Enable the complete chain for boot. Starting before the dwc2 reboot can
+# fail, and enable --now would leave previously active services on old config.
+ENABLE_UNITS=(bluetooth.service bluealsa.service pair-agent.service
+  ipod-gadget.service ipod-session.service audio-bridge.service audio-loopback.service)
+log "systemctl enable ${ENABLE_UNITS[*]}"
+systemctl enable "${ENABLE_UNITS[@]}"
 
 ## === Summary ===
 
